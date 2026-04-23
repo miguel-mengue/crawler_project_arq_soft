@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}{{ product.display_name }} — Admin{% endblock %}
+{% block content %}
+<nav class="breadcrumb"><a href="/admin/">← admin</a></nav>
+<h1>{{ product.display_name }}</h1>
+{% if product.reference_model %}
+<p class="meta">modelo: <code>{{ product.reference_model }}</code></p>
+{% endif %}
+
+<h2>Listings — gerenciar observação</h2>
+
+{% if not listings %}
+<p class="empty">Sem listings ainda.</p>
+{% else %}
+<div class="listings-grid">
+  {% for l in listings %}
+  <article class="listing-card status-{{ l.link_status }}">
+    <header>
+      <span class="site-badge site-{{ l.site }}">{{ l.site }}</span>
+      <span class="status status-{{ l.link_status }}">{{ l.link_status }}</span>
+    </header>
+    {% if l.image_url %}
+      <img class="thumb" src="{{ l.image_url }}" alt="" loading="lazy">
+    {% endif %}
+    <h3><a href="{{ l.url }}" target="_blank" rel="noopener">{{ l.title }}</a></h3>
+    <div class="price-block">
+      {% if l.current_price %}
+        <span class="current">R$ {{ "%.2f"|format(l.current_price) }}</span>
+        {% if l.original_price and l.original_price > l.current_price %}
+          <s class="original">R$ {{ "%.2f"|format(l.original_price) }}</s>
+        {% endif %}
+      {% else %}
+        <span class="unavailable">sem preço</span>
+      {% endif %}
+    </div>
+    <dl class="meta">
+      <dt>Match</dt><dd>{{ "%.0f"|format(l.match_score) }}</dd>
+      {% if l.seller %}<dt>Vendedor</dt><dd>{{ l.seller }}</dd>{% endif %}
+      <dt>ID</dt><dd><code>{{ l.site_id }}</code></dd>
+      <dt>Atualizado</dt><dd>{{ l.last_fetched_at[:16].replace('T', ' ') if l.last_fetched_at else "—" }}</dd>
+    </dl>
+
+    <div class="actions">
+      {% if l.link_status == 'pending' %}
+        <form method="post" action="/admin/listing/{{ l.id }}/confirm">
+          <button class="confirm" type="submit">✓ Confirmar</button>
+        </form>
+        <form method="post" action="/admin/listing/{{ l.id }}/reject">
+          <button class="reject" type="submit">✗ Rejeitar</button>
+        </form>
+      {% elif l.link_status in ['auto', 'confirmed'] %}
+        <form method="post" action="/admin/listing/{{ l.id }}/unobserve">
+          <button class="reject" type="submit">Parar de observar</button>
+        </form>
+      {% elif l.link_status == 'rejected' %}
+        <form method="post" action="/admin/listing/{{ l.id }}/reactivate">
+          <button class="confirm" type="submit">↺ Reativar</button>
+        </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+
+<h2>Histórico de preços</h2>
+<div class="chart-wrap"><canvas id="priceChart"></canvas></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/luxon@3"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-luxon@1"></script>
+<script>
+const series = {{ history_json | safe }};
+const palette = ['#0ea5e9','#f59e0b','#10b981','#8b5cf6','#f43f5e','#14b8a6','#d946ef','#f97316'];
+
+if (!series.length) {
+  document.querySelector('.chart-wrap').innerHTML =
+    '<p class="empty">Sem histórico ainda. Rode o crawler mais vezes para acumular pontos.</p>';
+} else {
+  const datasets = series.map((s, i) => {
+    return {
+      label: s.label,
+      data: s.data,
+      borderColor: palette[i % palette.length],
+      backgroundColor: (context) => {
+        const chart = context.chart;
+        const {ctx, chartArea} = chart;
+        if (!chartArea) return null;
+        const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+        gradient.addColorStop(0, palette[i % palette.length] + '40');
+        gradient.addColorStop(1, palette[i % palette.length] + '00');
+        return gradient;
+      },
+      fill: true,
+      borderWidth: 2.5,
+      tension: 0.1, // Linha mais rígida (destaca altos e baixos)
+      stepped: false,
+      pointRadius: 4, // Pontos visíveis (bolinhas)
+      pointBackgroundColor: '#fff',
+      pointBorderColor: palette[i % palette.length],
+      pointBorderWidth: 2,
+      pointHoverRadius: 7,
+      pointHoverBackgroundColor: palette[i % palette.length],
+      pointHoverBorderWidth: 2,
+      pointHoverBorderColor: '#fff',
+    };
+  });
+
+  new Chart(document.getElementById('priceChart'), {
+    type: 'line',
+    data: { datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {
+        mode: 'index',
+        intersect: false,
+      },
+      scales: {
+        x: { 
+          type: 'time', 
+          time: { unit: 'day', tooltipFormat: 'dd/MM HH:mm' },
+          grid: { display: false }
+        },
+        y: {
+          beginAtZero: false,
+          ticks: { callback: v => 'R$ ' + Number(v).toFixed(2) },
+          border: { display: false },
+          grid: { color: '#f0f0f0' }
+        },
+      },
+      plugins: {
+        legend: { 
+          position: 'bottom',
+          labels: {
+            usePointStyle: true,
+            boxWidth: 8,
+            boxHeight: 8,
+            padding: 20,
+            font: { family: 'system-ui, sans-serif', size: 12, weight: '500' }
+          }
+        },
+        tooltip: {
+          backgroundColor: 'rgba(15, 23, 42, 0.95)',
+          titleFont: { size: 13, family: 'system-ui, sans-serif', weight: '600' },
+          bodyFont: { size: 13, family: 'system-ui, sans-serif' },
+          padding: 12,
+          cornerRadius: 8,
+          boxPadding: 6,
+          usePointStyle: true,
+          callbacks: {
+            label: ctx => ` ${ctx.dataset.label}: R$ ${ctx.parsed.y.toFixed(2)}`
+          }
+        }
+      },
+    }
+  });
+}
+</script>
+{% endblock %}
